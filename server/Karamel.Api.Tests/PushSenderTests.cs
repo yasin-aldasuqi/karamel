@@ -362,11 +362,25 @@ public class PushConfigurationTests(PostgresDatabase database) : IClassFixture<P
 
     [Theory]
     [MemberData(nameof(BadSettings))]
-    public void The_server_refuses_to_start_with_unusable_push_settings(string key, string value)
+    public async Task The_server_refuses_to_start_with_unusable_push_settings(string key, string value)
     {
-        using var api = new KaramelApiFactory(database.ConnectionString, new Dictionary<string, string?> { [key] = value });
-        var error = Assert.ThrowsAny<Exception>(() => api.CreateClient());
-        Assert.Contains("Push:Vapid", error.Message);
+        // The real server as its own process. (With WebApplicationFactory, this test failed
+        // about once in 8 full runs: in parallel, the factory could pick up another test's app.)
+        var good = VapidKeys.Generate();
+        var settings = new Dictionary<string, string>
+        {
+            ["ConnectionStrings__Karamel"] = database.ConnectionString,
+            ["Push__SenderEnabled"] = "false",
+            ["Push__VapidPublicKey"] = good.PublicKey,
+            ["Push__VapidPrivateKey"] = good.PrivateKey,
+            [key.Replace(":", "__")] = value,
+        };
+
+        var result = await ServerProcess.RunAsync(settings, TimeSpan.FromSeconds(30));
+
+        Assert.False(result.TimedOut, "The server started instead of refusing:\n" + result.Output);
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("Push:Vapid", result.Output);
     }
 
     [Fact]

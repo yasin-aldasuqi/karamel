@@ -22,6 +22,11 @@ The server is designed to know as little as possible:
 
 - The device's secret key is never stored, only its hash, like a password hash. A leaked database
   does not let anyone change a device's reminders.
+- **Row level security is on for every table, with no policies** (a migration). Only the
+  tables' owner, which is the server, can read or change rows. This matters on hosts that put a
+  web API in front of the database: Supabase's Data API reaches the `public` schema through
+  public roles such as `anon`. A test grants such a role access on purpose and checks that it
+  still sees no rows and cannot add any.
 - The database enforces its own rules (so they hold even if the code has a bug): one device per
   push address, a hash of exactly 32 bytes, positive intervals, one schedule per reminder per
   device, and deleting a device deletes its schedules (`ON DELETE CASCADE`).
@@ -184,9 +189,11 @@ If Karamel ever goes public, move to paid hosting (below): same image, no code c
 
 ### Setting it up
 
-1. **Supabase:** create a project in an EU region with a strong database password. Under
-   **Connect**, copy the **Session pooler** connection string (port 5432), and put the password in
-   it (percent-encode special characters).
+1. **Supabase:** create a project in an EU region with a strong database password, and **turn
+   off the Data API** (Karamel never uses it; with it off, nothing but the server can reach the
+   tables, in addition to row level security). Under **Connect**, copy the **Session pooler**
+   connection string (port 5432), and put the password in it (percent-encode special
+   characters).
 2. **VAPID keys:** generate a production pair (never the development one) into a private file
    outside the repo, then delete the file once the keys are in Render:
    `dotnet run --project Karamel.Api --no-launch-profile -- generate-vapid-keys > ~/karamel-keys.txt`
@@ -289,7 +296,7 @@ The tests use **a real PostgreSQL**, not an in-memory fake, because the fakes sk
 unique indexes, and locking. Each test class creates its own database, builds it with the real
 migrations, and drops it afterwards. Point them at a server with the environment variable
 `KARAMEL_TEST_POSTGRES` (default `Host=localhost;Port=55432;Username=karamel`; the user needs the
-`CREATEDB` right). In CI, a `postgres:18` service container is used.
+`CREATEDB` and `CREATEROLE` rights; the row level security test creates and drops a role). In CI, a `postgres:18` service container is used.
 
 - `HealthTests`: healthy with the database, 503 without it (the real app, in memory).
 - `SchemaTests`: the migrations match the model, and every database rule above, checked by
@@ -337,6 +344,14 @@ passed even with **no locking at all**, because the senders never overlapped. It
 overlap. And a deliberate break can itself be wrong: PostgreSQL runs a `DELETE` inside `WITH` even
 when nothing reads its result, so the first attempt at "never delete one-time reminders" changed
 nothing.
+
+**A flaky test, found and fixed:** "the server refuses to start with unusable push settings" used
+`WebApplicationFactory` and failed about once in 8 full runs, never when run alone (0 of 25).
+With minimal APIs, the factory finds "its" app by listening to every app being built in the test
+process, and test classes run in parallel, so it could pick up another test's (valid) app. The
+startup tests now run the real compiled server as its own process (`ServerProcess`), which is
+also closer to what they claim to test; 10 full runs in a row passed afterwards, and making the
+server accept mismatched keys makes the test fail with "The server started instead of refusing".
 
 ## Known limitations
 
