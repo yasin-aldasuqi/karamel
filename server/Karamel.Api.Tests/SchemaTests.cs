@@ -46,6 +46,56 @@ public class SchemaTests(PostgresDatabase database) : IClassFixture<PostgresData
     }
 
     [Fact]
+    public async Task Every_table_has_row_level_security_on_and_no_policies()
+    {
+        // With no policies, only the tables' owner (the server) can see rows: public API roles
+        // such as Supabase's "anon" get nothing, even if they were granted access.
+        await using var db = database.CreateContext();
+        var tables = await db.Database.SqlQuery<string>($"""
+            SELECT c.relname AS "Value" FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity
+            """).ToListAsync();
+        Assert.Empty(tables);
+        var policies = await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_policies").ToListAsync();
+        Assert.Equal(0, policies.Single());
+    }
+
+    [Fact]
+    public async Task A_public_API_role_sees_no_rows_and_cannot_add_any_even_when_granted_access()
+    {
+        // Like Supabase's "anon" role behind its Data API: explicitly granted access here, so
+        // only row level security stands in the way. (Needs a test server user with CREATEROLE.)
+        await using var db = database.CreateContext();
+        db.Devices.Add(NewDevice());
+        await db.SaveChangesAsync();
+        // A role name is an identifier, which SQL parameters cannot carry; this one is made
+        // from a GUID here, never from input.
+        var role = "rls_probe_" + Guid.NewGuid().ToString("N");
+        // Since PostgreSQL 16 the creator may not switch to a new role without being granted it.
+        var create = "CREATE ROLE " + role + " NOLOGIN; GRANT " + role + " TO CURRENT_USER; " +
+            "GRANT SELECT, INSERT ON devices TO " + role + ";";
+        var become = "SET LOCAL ROLE " + role;
+        var drop = "REVOKE ALL ON devices FROM " + role + "; DROP ROLE " + role + ";";
+        await db.Database.ExecuteSqlRawAsync(create);
+        try
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync(become);
+            var seen = await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM devices").ToListAsync();
+            Assert.Equal(0, seen.Single());
+
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(
+                "INSERT INTO devices (id, secret_hash, push_endpoint, p256dh, auth, created_at, last_seen_at) " +
+                "VALUES (gen_random_uuid(), decode(repeat('00', 32), 'hex'), 'https://evil.example/', 'k', 'a', now(), now())"));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, error.SqlState);
+        }
+        finally
+        {
+            await db.Database.ExecuteSqlRawAsync(drop);
+        }
+    }
+
+    [Fact]
     public async Task A_push_address_belongs_to_one_device_only()
     {
         await using var db = database.CreateContext();

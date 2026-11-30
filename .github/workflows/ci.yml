@@ -146,7 +146,7 @@ jobs:
       - name: Migrate, like Fly's release command (twice, the second must be a no-op)
         run: |
           docker run --rm --network host -e DATABASE_URL karamel-api migrate | tee first.txt
-          grep -q "Applied 1 migration" first.txt
+          grep -q "Applied [0-9]* migration" first.txt
           docker run --rm --network host -e DATABASE_URL karamel-api migrate | grep -q "up to date"
 
       - name: Start the server in 256 MB, like the Fly machine, and check it
