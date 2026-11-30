@@ -407,6 +407,9 @@ The live site is hosted on [Vercel](https://vercel.com), connected to this GitHu
   origin (for example `https://api.example.com`; `https` only, plain `http` only for `localhost`).
   It is read at build time; without it, the website has no `/api` and hides the push option. An
   invalid value fails the build. It is not set yet.
+- The push server runs on free plans (Render and Supabase), because Karamel has one user for now;
+  see [`server/README.md`](server/README.md#free-hosting-on-render) for the trade-offs and the
+  paid option for later.
 - The CSP and the other headers come from `next.config.ts`, so they are the same as locally.
 - No Vercel Analytics or other tracking is added.
 
