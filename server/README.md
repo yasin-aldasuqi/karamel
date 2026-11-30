@@ -7,8 +7,9 @@ it.
 
 > Status: step 5 of 5, hosting, in progress. Done: the foundation, the API, the push sender, the
 > website side (see the main README, "Reminders while Karamel is closed"), and everything needed
-> to deploy to Fly.io (see [Hosting on Fly.io](#hosting-on-flyio)). Nothing has been sent to a
-> real push service yet (see [Known limitations](#known-limitations)).
+> to host it for free on Render with a Supabase database (see
+> [Free hosting on Render](#free-hosting-on-render)). Tested end to end on a laptop with a real
+> push delivered by Firefox's push service; not yet on a real iPhone.
 
 ## What it stores
 
@@ -140,9 +141,66 @@ not an `https` URL or `mailto:` address.
   only talks to the website's own origin: the CSP stays `connect-src 'self'` and no CORS is needed.
 - `TreatWarningsAsErrors`, NuGet lock files (`packages.lock.json`), and `dotnet format` in CI.
 
-## Hosting on Fly.io
+## Free hosting on Render
 
-Chosen for being always on (the sender runs every 5 seconds, so free tiers that sleep would miss
+Karamel is used by one person for now, so it runs on free plans, with no card:
+
+| Piece | Where | Free plan |
+| --- | --- | --- |
+| The server (this Docker image) | [Render](https://render.com) web service, Frankfurt | 512 MB, 0.1 CPU, 750 hours a month (enough for one service all month) |
+| The database | [Supabase](https://supabase.com) PostgreSQL, an EU region | 500 MB (Karamel needs a few kilobytes) |
+| Keeping it awake | A free uptime monitor, for example [UptimeRobot](https://uptimerobot.com) | Calls `/api/health` every 5–10 minutes |
+
+The settings live in [`render.yaml`](../render.yaml) (a Render Blueprint): the Docker image,
+`/api/health` as the health check, `PORT=8080`, and **deploys only after CI passed** on the
+commit (`autoDeployTrigger: checksPass`).
+
+Differences from paid hosting, and why:
+
+- **No pre-deploy step on Render's free plan**, so `Database__MigrateOnStartup=true` makes the
+  server update its tables at startup, before it accepts requests and before the push sender
+  starts. Safe with one server. (With several servers, use the `migrate` release step instead.)
+- **Checks every 15 seconds instead of 5** (`Push__SendIntervalSeconds=15`): Render may suspend a
+  free service that makes unusually heavy traffic to an external database, so the sender asks
+  Supabase less often. Reminders can be up to 15 seconds late.
+- **Supabase's Session pooler address** (port 5432): it works over IPv4, which Render needs (the
+  direct address is IPv6 only on the free plan), and supports everything the server uses
+  (transactions, row locks). The transaction pooler (port 6543) would not.
+
+Honest risks, accepted for a one-person app:
+
+- **Render puts a free service to sleep after 15 minutes without incoming requests**, and the push
+  sender's own outgoing traffic does not count. The uptime monitor's requests keep it awake. Render
+  does not officially support this, and its rules forbid circumventing usage limits, so this is a
+  grey area: Render could stop the free service. Then reminders while Karamel is closed stop until
+  the server moves (the website keeps working).
+- **Render may restart a free service at any time** (about a minute), so a reminder can be late.
+- **Supabase pauses a free project after a week without database activity.** The sender queries it
+  constantly, so this should not happen.
+- **No automatic backups.** The data is tiny, and phones register again by themselves when the
+  server has forgotten them.
+
+If Karamel ever goes public, move to paid hosting (below): same image, no code changes.
+
+### Setting it up
+
+1. **Supabase:** create a project in an EU region with a strong database password. Under
+   **Connect**, copy the **Session pooler** connection string (port 5432), and put the password in
+   it (percent-encode special characters).
+2. **VAPID keys:** generate a production pair (never the development one) into a private file
+   outside the repo, then delete the file once the keys are in Render:
+   `dotnet run --project Karamel.Api --no-launch-profile -- generate-vapid-keys > ~/karamel-keys.txt`
+3. **Render:** New → **Blueprint**, pick this repository; Render reads `render.yaml`. Enter
+   `DATABASE_URL` (the Supabase string), `Push__VapidPublicKey`, and `Push__VapidPrivateKey`.
+   (If Blueprints are not offered, create a Docker web service by hand with the same values.)
+4. Check `https://<service>.onrender.com/api/health` says `Healthy`.
+5. **Uptime monitor:** an HTTP check of that URL every 5–10 minutes (it also emails you if the
+   server is down).
+6. **Vercel:** `KARAMEL_API_URL` = `https://<service>.onrender.com`, then redeploy.
+
+## Paid hosting on Fly.io (for going public)
+
+Kept ready for when Karamel has more users. Chosen for being always on (the sender runs every 5 seconds, so free tiers that sleep would miss
 reminders), cheap, and managed (backups included). It runs a standard Docker image, so moving to
 another host later needs no code changes.
 

@@ -105,3 +105,32 @@ public class MigrateCommandTests(EmptyPostgresDatabase database) : IClassFixture
         Assert.NotEqual(0, result.ExitCode); // A host stops the deploy on a non-zero exit.
     }
 }
+
+/// <summary>Render's free plan has no release step, so the server can update the tables itself.</summary>
+public class MigrateOnStartupTests(EmptyPostgresDatabase database) : IClassFixture<EmptyPostgresDatabase>
+{
+    private async Task<bool> HasTablesAsync()
+    {
+        await using var db = database.CreateContext();
+        return !(await db.Database.GetPendingMigrationsAsync()).Any();
+    }
+
+    [Fact]
+    public async Task The_tables_are_created_at_startup_only_when_asked()
+    {
+        await using (var api = new KaramelApiFactory(database.ConnectionString))
+        {
+            api.CreateClient();
+            Assert.False(await HasTablesAsync()); // Off by default: the "migrate" release step does it.
+        }
+
+        await using (var api = new KaramelApiFactory(database.ConnectionString,
+            new Dictionary<string, string?> { ["Database:MigrateOnStartup"] = "true" }))
+        {
+            var client = api.CreateClient();
+            Assert.True(await HasTablesAsync());
+            var response = await client.GetAsync("/api/push/public-key");
+            Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+}

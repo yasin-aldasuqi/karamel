@@ -86,6 +86,16 @@ builder.Services.ConfigureHttpJsonOptions(json =>
 
 var app = builder.Build();
 
+// Hosts without a release step (Render's free plan has no pre-deploy command) set
+// Database__MigrateOnStartup=true: the tables are updated here, before the server accepts
+// requests and before the push sender starts. Safe with one server; with several, run the
+// "migrate" command as a release step instead (fly.toml does).
+if (app.Configuration.GetValue("Database:MigrateOnStartup", defaultValue: false))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    await scope.ServiceProvider.GetRequiredService<KaramelDb>().Database.MigrateAsync();
+}
+
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseRateLimiter();

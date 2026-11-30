@@ -1,0 +1,40 @@
+# Render Blueprint: Karamel's server on Render's free plan (see server/README.md,
+# "Free hosting on Render"). Secrets are not here: values marked "sync: false" are entered
+# in the Render dashboard.
+services:
+  - type: web
+    name: karamel-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    # Only changes under server/ start a new build.
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    # Deploy a commit on main only after CI passed on it.
+    autoDeployTrigger: checksPass
+    envVars:
+      # Kestrel listens on 8080 in Microsoft's images; Render routes to the PORT variable.
+      - key: PORT
+        value: "8080"
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      # The workstation garbage collector uses less memory.
+      - key: DOTNET_gcServer
+        value: "0"
+      # The free plan has no pre-deploy command, so the server updates its tables at startup.
+      - key: Database__MigrateOnStartup
+        value: "true"
+      # Every 15 seconds instead of 5: fewer queries to the external database, which Render's
+      # free plan watches for unusually high traffic. Reminders can be up to 15 seconds late.
+      - key: Push__SendIntervalSeconds
+        value: "15"
+      # Supabase's Session pooler address (IPv4, port 5432), entered in the dashboard.
+      - key: DATABASE_URL
+        sync: false
+      # A production key pair from "generate-vapid-keys", entered in the dashboard.
+      - key: Push__VapidPublicKey
+        sync: false
+      - key: Push__VapidPrivateKey
+        sync: false
