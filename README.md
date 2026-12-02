@@ -381,7 +381,8 @@ and a site without a server logged a 404 on every visit.
 
 The ASP.NET Core + PostgreSQL server in [`server/`](server/) sends the reminders while Karamel is
 closed. See [`server/README.md`](server/README.md) for what it stores (as little as possible), its
-API, and how to run it. It is not hosted yet, so the live site does not show the option.
+API, and how to run it. It runs at <https://karamel-api.onrender.com> (free plans on Render and
+Supabase).
 
 ## Continuous integration
 
@@ -406,7 +407,8 @@ The live site is hosted on [Vercel](https://vercel.com), connected to this GitHu
 - No secrets are needed. One optional environment variable: `KARAMEL_API_URL`, the push server's
   origin (for example `https://api.example.com`; `https` only, plain `http` only for `localhost`).
   It is read at build time; without it, the website has no `/api` and hides the push option. An
-  invalid value fails the build. It is not set yet.
+  invalid value fails the build. It is set to `https://karamel-api.onrender.com` (Production and
+  Preview).
 - The push server runs on free plans (Render and Supabase), because Karamel has one user for now;
   see [`server/README.md`](server/README.md#free-hosting-on-render) for the trade-offs and the
   paid option for later.
