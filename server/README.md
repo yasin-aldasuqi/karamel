@@ -5,11 +5,11 @@ leave it, so the page cannot send its own notifications. This server sends a Web
 the right time instead, and the phone's push service (for example Apple's) wakes Karamel to show
 it.
 
-> Status: step 5 of 5, hosting, in progress. Done: the foundation, the API, the push sender, the
-> website side (see the main README, "Reminders while Karamel is closed"), and everything needed
-> to host it for free on Render with a Supabase database (see
-> [Free hosting on Render](#free-hosting-on-render)). Tested end to end on a laptop with a real
-> push delivered by Firefox's push service; not yet on a real iPhone.
+> Status: live at <https://karamel-api.onrender.com>, on free plans (Render and Supabase; see
+> [Free hosting on Render](#free-hosting-on-render)). Checked from outside: healthy and connected to
+> the database, the migrations applied, the production public key served, fake push addresses
+> refused, and HTTPS only. A real push was delivered end to end on a laptop (Firefox's push
+> service); not yet on a real iPhone or MacBook.
 
 ## What it stores
 
