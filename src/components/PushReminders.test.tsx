@@ -133,6 +133,19 @@ describe("turning it on and using it", () => {
     expect(savedTexts.has(REMINDER_TEXTS_CACHE)).toBe(false);
   });
 
+  it("shows what exactly failed when the device refuses the subscription", async () => {
+    const fake = installFakePush();
+    fake.subscribeError = new DOMException("The operation is not allowed", "NotAllowedError");
+    await renderBuddy();
+    fireEvent.click(pushRow().getByRole("button", { name: "Turn on" }));
+    await settle();
+
+    const alert = pushRow().getByRole("alert");
+    expect(alert).toHaveTextContent("This device didn't allow the subscription");
+    expect(alert).toHaveTextContent("Details (subscribe): NotAllowedError: The operation is not allowed");
+    expect(alert).not.toHaveTextContent("Couldn't reach Karamel's server");
+  });
+
   it("explains blocked notifications and stays off", async () => {
     const fake = installFakePush({ grant: false });
     await renderBuddy();

@@ -2,12 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PushError,
   checkPushDevice,
+  describeError,
+  preparePush,
   pushServerConfigured,
   pushSupport,
   syncPushSchedules,
   turnOffPush,
   turnOnPush,
+  type PushPreparation,
   type PushProblem,
+  type PushStep,
 } from "@/lib/pushClient";
 import { pushSchedules, scheduleSignature, type PushScheduleOptions } from "@/lib/pushSchedules";
 import { deleteReminderTexts, saveReminderTexts } from "@/lib/pushTexts";
@@ -16,6 +20,15 @@ import type { ReminderConfig } from "@/lib/reminders";
 
 /** "hidden": this website has no push server, so the option does not show. */
 export type PushAvailability = "checking" | "hidden" | "unsupported" | "needs-home-screen" | "ready";
+
+/** What went wrong, with the browser's or server's own words, so problems can be diagnosed. */
+export type PushFailure = { problem: PushProblem; step?: PushStep; detail?: string };
+
+function failureOf(error: unknown, fallback: PushProblem, step?: PushStep): PushFailure {
+  return error instanceof PushError
+    ? { problem: error.problem, step: error.step, detail: error.detail }
+    : { problem: fallback, step, detail: describeError(error) };
+}
 
 /** Waits this long after the last change before syncing, so a burst of changes is one call. */
 export const PUSH_SYNC_DELAY_MS = 500;
@@ -32,7 +45,9 @@ export function usePushReminders({ loaded, reminders, active, postureOnDevice }:
   const [availability, setAvailability] = useState<PushAvailability>("checking");
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<PushProblem | null>(null);
+  const [problem, setProblem] = useState<PushFailure | null>(null);
+  // Prepared when the page loads, so a tap can go straight to asking and subscribing.
+  const prepared = useRef<PushPreparation | null>(null);
   const [retries, setRetries] = useState(0);
 
   useEffect(() => {
@@ -45,6 +60,9 @@ export function usePushReminders({ loaded, reminders, active, postureOnDevice }:
       const support = pushSupport();
       if (support !== "supported") return setAvailability(support);
       const device = await checkPushDevice();
+      if (cancelled) return;
+      // If preparing fails (the worker is still starting, say), turning on prepares again.
+      prepared.current = await preparePush().catch(() => null);
       if (cancelled) return;
       setEnabled(device !== null);
       setAvailability("ready");
@@ -69,8 +87,9 @@ export function usePushReminders({ loaded, reminders, active, postureOnDevice }:
         const result = await syncPushSchedules(pushSchedules(now, Date.now(), { postureOnDevice: onDevice }));
         if (result === "off") setEnabled(false);
         setProblem(null);
-      } catch {
-        setProblem("server"); // Tried again on the next change, or when the network is back.
+      } catch (error) {
+        // Tried again on the next change, or when the network is back.
+        setProblem(failureOf(error, "server", "sync"));
       }
     }, PUSH_SYNC_DELAY_MS);
     return () => window.clearTimeout(id);
@@ -99,10 +118,10 @@ export function usePushReminders({ loaded, reminders, active, postureOnDevice }:
     setBusy(true);
     setProblem(null);
     try {
-      await turnOnPush();
+      await turnOnPush(prepared.current);
       setEnabled(true);
     } catch (error) {
-      setProblem(error instanceof PushError ? error.problem : "server");
+      setProblem(failureOf(error, "unexpected"));
     } finally {
       setBusy(false);
     }

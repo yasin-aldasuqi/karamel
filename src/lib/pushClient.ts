@@ -17,12 +17,33 @@ export type PushDevice = { deviceId: string; secret: string; endpoint: string };
 
 export type PushSupport = "supported" | "needs-home-screen" | "unsupported";
 
-export type PushProblem = "denied" | "no-worker" | "server";
+/**
+ * - denied: notifications are blocked for Karamel.
+ * - no-worker: the service worker is not running.
+ * - device: the browser or phone refused to create the push subscription.
+ * - server: Karamel's server could not be reached or refused the request.
+ * - unexpected: anything else.
+ */
+export type PushProblem = "denied" | "no-worker" | "device" | "server" | "unexpected";
+
+/** Where turning push on (or syncing) failed. */
+export type PushStep = "permission" | "service-worker" | "public-key" | "subscribe" | "register" | "sync";
 
 export class PushError extends Error {
-  constructor(readonly problem: PushProblem) {
-    super(problem);
+  /** `detail`: the browser's or server's own error, shown to the user to make problems diagnosable. */
+  constructor(
+    readonly problem: PushProblem,
+    readonly step?: PushStep,
+    readonly detail?: string,
+  ) {
+    super(detail ? `${problem} at ${step}: ${detail}` : problem);
   }
+}
+
+/** A short, readable description of any thrown value, for example "NotAllowedError: ...". */
+export function describeError(error: unknown): string {
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
 /**
@@ -74,6 +95,7 @@ function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
 }
 
 function sameBytes(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  // Not every browser fills in subscription.options, so a missing key counts as different.
   if (!a || a.byteLength !== b.length) return false;
   const view = new Uint8Array(a);
   return view.every((byte, i) => byte === b[i]);
@@ -83,7 +105,10 @@ function sameBytes(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
 async function workerRegistration(timeoutMs = 10_000): Promise<ServiceWorkerRegistration> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new PushError("no-worker")), timeoutMs);
+    timer = setTimeout(
+      () => reject(new PushError("no-worker", "service-worker", `Not ready after ${timeoutMs / 1000} s`)),
+      timeoutMs,
+    );
   });
   try {
     return await Promise.race([navigator.serviceWorker.ready, timeout]);
@@ -92,39 +117,82 @@ async function workerRegistration(timeoutMs = 10_000): Promise<ServiceWorkerRegi
   }
 }
 
+/** The server's answer as "HTTP 400: <first part of the body>", for error details. */
+async function describeResponse(response: Response): Promise<string> {
+  const body = await response.text().catch(() => "");
+  return `HTTP ${response.status}${body ? `: ${body.slice(0, 160)}` : ""}`;
+}
+
 async function register(subscription: PushSubscription): Promise<PushDevice> {
-  const response = await fetch("/api/devices", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ subscription: subscription.toJSON() }),
-  });
-  if (!response.ok) throw new PushError("server");
+  let response: Response;
+  try {
+    response = await fetch("/api/devices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subscription: subscription.toJSON() }),
+    });
+  } catch (error) {
+    throw new PushError("server", "register", describeError(error));
+  }
+  if (!response.ok) throw new PushError("server", "register", await describeResponse(response));
   const body = (await response.json()) as { deviceId?: unknown; secret?: unknown };
-  if (typeof body.deviceId !== "string" || typeof body.secret !== "string") throw new PushError("server");
+  if (typeof body.deviceId !== "string" || typeof body.secret !== "string") {
+    throw new PushError("server", "register", "The answer has no device id or secret");
+  }
   const device = { deviceId: body.deviceId, secret: body.secret, endpoint: subscription.endpoint };
   writeSetting(DEVICE_SETTING, JSON.stringify(device));
   return device;
 }
 
-/**
- * Turns push on. Must be called from a tap or click: browsers (Safari especially) only
- * show the permission prompt then.
- */
-export async function turnOnPush(): Promise<PushDevice> {
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") throw new PushError("denied");
-  const publicKey = await serverPublicKey();
-  if (!publicKey) throw new PushError("server");
-  const registration = await workerRegistration();
-  const key = base64UrlToBytes(publicKey);
+/** What the page gets ready before the tap, so the tap can go straight to subscribing. */
+export type PushPreparation = { registration: ServiceWorkerRegistration; publicKey: string | null };
 
-  let subscription = await registration.pushManager.getSubscription();
-  // Subscribed with other server keys (they were changed): those pushes would be refused.
-  if (subscription && !sameBytes(subscription.options.applicationServerKey, key)) {
-    await subscription.unsubscribe();
-    subscription = null;
+/**
+ * Done when the page loads, not on the tap: waits for the service worker, fetches the server's
+ * key, and drops a subscription made with other server keys (subscribing again with new keys
+ * would fail while it exists). None of this needs a tap.
+ */
+export async function preparePush(): Promise<PushPreparation> {
+  const registration = await workerRegistration();
+  const publicKey = await serverPublicKey();
+  if (publicKey) {
+    const existing = await registration.pushManager.getSubscription().catch(() => null);
+    if (existing && !sameBytes(existing.options?.applicationServerKey, base64UrlToBytes(publicKey))) {
+      await existing.unsubscribe().catch(() => false);
+    }
   }
-  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  return { registration, publicKey };
+}
+
+/**
+ * Turns push on. Must be called from a tap or click. Safari lets a Home Screen web app ask for
+ * notification permission and subscribe only in direct response to a tap, so the tap asks
+ * permission and then subscribes right away, with everything else prepared beforehand
+ * (`preparePush`). If subscribe() finds an existing subscription with the same key, it
+ * returns that one.
+ */
+export async function turnOnPush(prepared?: PushPreparation | null): Promise<PushDevice> {
+  let permission: NotificationPermission;
+  try {
+    permission = await Notification.requestPermission();
+  } catch (error) {
+    throw new PushError("device", "permission", describeError(error));
+  }
+  if (permission !== "granted") throw new PushError("denied", "permission", `Permission is "${permission}"`);
+
+  const ready = prepared ?? (await preparePush());
+  const publicKey = ready.publicKey ?? (await serverPublicKey());
+  if (!publicKey) throw new PushError("server", "public-key", "No key from /api/push/public-key");
+
+  let subscription: PushSubscription;
+  try {
+    subscription = await ready.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: base64UrlToBytes(publicKey),
+    });
+  } catch (error) {
+    throw new PushError("device", "subscribe", describeError(error));
+  }
   return register(subscription);
 }
 
@@ -193,6 +261,6 @@ export async function syncPushSchedules(schedules: readonly PushSchedule[]): Pro
     device = await register(subscription);
     response = await putSchedules(device, schedules);
   }
-  if (!response.ok) throw new PushError("server");
+  if (!response.ok) throw new PushError("server", "sync", await describeResponse(response));
   return "synced";
 }
