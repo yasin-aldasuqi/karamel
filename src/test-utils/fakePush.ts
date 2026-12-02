@@ -10,7 +10,8 @@ export class FakeSubscription {
   unsubscribed = false;
   constructor(
     readonly endpoint: string,
-    readonly options: { applicationServerKey: ArrayBuffer | null; userVisibleOnly: boolean },
+    // Some browsers leave this out, so it is optional here too.
+    readonly options?: { applicationServerKey: ArrayBuffer | null; userVisibleOnly: boolean },
   ) {}
   toJSON() {
     return { endpoint: this.endpoint, expirationTime: null, keys: { p256dh: "p256dh-key", auth: "auth-key" } };
@@ -33,10 +34,17 @@ export function installFakePush({
   let subscription: FakeSubscription | null = existing;
   let counter = 0;
   const calls: Call[] = [];
+  /** Every step in order: "permission", "subscribe", "getSubscription", "fetch GET /api/...". */
+  const events: string[] = [];
   const devices = new Map<string, string>(); // deviceId -> secret
   const schedules = new Map<string, unknown>(); // deviceId -> last schedule list
   const fake = {
     calls,
+    events,
+    /** Makes subscribe() fail like a browser that refuses, for example a DOMException. */
+    subscribeError: null as Error | null,
+    /** Makes the server refuse registration with this status. */
+    registerStatus: null as number | null,
     devices,
     schedules,
     get subscription() {
@@ -53,6 +61,7 @@ export function installFakePush({
   class FakeNotification {
     static permission: NotificationPermission = permission;
     static requestPermission = vi.fn(async () => {
+      events.push("permission");
       FakeNotification.permission = grant ? "granted" : "denied";
       return FakeNotification.permission;
     });
@@ -64,8 +73,21 @@ export function installFakePush({
 
   const registration = {
     pushManager: {
-      getSubscription: vi.fn(async () => subscription),
+      getSubscription: vi.fn(async () => {
+        events.push("getSubscription");
+        return subscription;
+      }),
       subscribe: vi.fn(async (options: { applicationServerKey: Uint8Array; userVisibleOnly: boolean }) => {
+        events.push("subscribe");
+        if (fake.subscribeError) throw fake.subscribeError;
+        // Like browsers: subscribing needs notification permission.
+        if (FakeNotification.permission !== "granted") {
+          throw new DOMException("Notification permission is not granted", "NotAllowedError");
+        }
+        // Like browsers: the same key gives back the existing subscription.
+        const key = options.applicationServerKey;
+        const current = subscription?.options?.applicationServerKey;
+        if (subscription && current && new Uint8Array(current).every((b, i) => b === key[i])) return subscription;
         subscription = new FakeSubscription(`https://web.push.apple.com/sub-${++counter}`, {
           applicationServerKey: options.applicationServerKey.slice().buffer,
           userVisibleOnly: options.userVisibleOnly,
@@ -88,11 +110,15 @@ export function installFakePush({
       const auth = new Headers(init.headers).get("Authorization");
       const body = init.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ method, path: input, auth, body });
+      events.push(`fetch ${method} ${input}`);
       if (!server || fake.serverDown) {
         if (fake.serverDown) throw new TypeError("Failed to fetch");
         return new Response("Not found", { status: 404 });
       }
       if (method === "GET" && input === "/api/push/public-key") return Response.json({ publicKey: SERVER_KEY });
+      if (method === "POST" && input === "/api/devices" && fake.registerStatus) {
+        return Response.json({ title: "Refused" }, { status: fake.registerStatus });
+      }
       if (method === "POST" && input === "/api/devices") {
         const deviceId = `device-${devices.size + 1}-${calls.length}`;
         const secret = `secret-${calls.length}`;

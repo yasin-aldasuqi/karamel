@@ -1,4 +1,4 @@
-import type { PushAvailability } from "@/hooks/usePushReminders";
+import type { PushAvailability, PushFailure } from "@/hooks/usePushReminders";
 import type { PushProblem } from "@/lib/pushClient";
 import { primaryButton, secondaryButton } from "./styles";
 
@@ -6,7 +6,7 @@ export type PushControlProps = {
   availability: PushAvailability;
   enabled: boolean;
   busy: boolean;
-  problem: PushProblem | null;
+  problem: PushFailure | null;
   turnOn: () => void;
   turnOff: () => void;
 };
@@ -14,7 +14,10 @@ export type PushControlProps = {
 const PROBLEMS: Record<PushProblem, string> = {
   denied: "Notifications are blocked for Karamel. Allow them in your browser or phone settings, then try again.",
   "no-worker": "Karamel isn't fully loaded yet. Reload the page and try again.",
+  device:
+    "This device didn't allow the subscription. On iPhone and iPad, open Karamel from its Home Screen icon, check Settings → Notifications → Karamel, then try again.",
   server: "Couldn't reach Karamel's server. I'll try again when you're back online.",
+  unexpected: "Something went wrong while turning this on.",
 };
 
 /** "Remind me when Karamel is closed": reminders by Web Push from Karamel's server. */
@@ -55,9 +58,14 @@ export default function PushControl({ availability, enabled, busy, problem, turn
         ))}
 
       {problem && (
-        <p role="alert" className="text-sm text-alert">
-          {PROBLEMS[problem]}
-        </p>
+        <div role="alert" className="flex flex-col gap-1">
+          <p className="text-sm text-alert">{PROBLEMS[problem.problem]}</p>
+          {problem.detail && (
+            <p className="break-words font-mono text-xs text-soft">
+              Details{problem.step ? ` (${problem.step})` : ""}: {problem.detail}
+            </p>
+          )}
+        </div>
       )}
 
       {availability !== "unsupported" && (
