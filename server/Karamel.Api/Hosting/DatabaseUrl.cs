@@ -20,10 +20,11 @@ public static class DatabaseUrl
     /// </summary>
     public static string? ConnectionString(IConfiguration configuration)
     {
-        var direct = configuration.GetConnectionString("Karamel");
-        if (!string.IsNullOrWhiteSpace(direct)) return direct;
-        var url = configuration["DATABASE_URL"];
-        return string.IsNullOrWhiteSpace(url) ? null : FromUrl(url);
+        // Trimmed: values pasted into a host's dashboard often end with a newline.
+        var direct = configuration.GetConnectionString("Karamel")?.Trim();
+        if (!string.IsNullOrEmpty(direct)) return direct;
+        var url = configuration["DATABASE_URL"]?.Trim();
+        return string.IsNullOrEmpty(url) ? null : FromUrl(url);
     }
 
     public static string FromUrl(string url)

@@ -48,7 +48,19 @@ builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
 builder.Services.AddOptions<PushOptions>()
     .Bind(builder.Configuration.GetSection("Push"))
+    // Values pasted into a host's dashboard often come with a trailing newline or space. .NET's
+    // base64 decoding ignores those, so the keys would pass validation, yet be served (and sent
+    // in the VAPID header) with the whitespace. Trim before validating.
+    .PostConfigure(push =>
+    {
+        push.VapidPublicKey = push.VapidPublicKey.Trim();
+        push.VapidPrivateKey = push.VapidPrivateKey.Trim();
+        push.VapidSubject = push.VapidSubject.Trim();
+        push.AllowedEndpointHosts = [.. push.AllowedEndpointHosts.Select(host => host.Trim())];
+    })
     .Validate(push => push.AllowedEndpointHosts.Count > 0, "Push:AllowedEndpointHosts must not be empty.")
+    .Validate(push => !push.VapidPublicKey.Any(char.IsWhiteSpace) && !push.VapidPrivateKey.Any(char.IsWhiteSpace),
+        "Push:VapidPublicKey and Push:VapidPrivateKey must not contain spaces or line breaks inside.")
     .Validate(push => VapidKeys.Problem(push.VapidPublicKey, push.VapidPrivateKey) is null,
         "Push:VapidPublicKey and Push:VapidPrivateKey must be a matching P-256 key pair (see server/README.md).")
     .Validate(push => Uri.TryCreate(push.VapidSubject, UriKind.Absolute, out var subject)
