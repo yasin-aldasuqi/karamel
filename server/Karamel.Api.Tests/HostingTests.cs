@@ -46,6 +46,13 @@ public class DatabaseUrlTests
         new ConfigurationBuilder().AddInMemoryCollection(values.Select(v => KeyValuePair.Create(v.Key, (string?)v.Value))).Build();
 
     [Fact]
+    public void A_pasted_trailing_newline_is_ignored()
+    {
+        Assert.Contains("Host=from-url", DatabaseUrl.ConnectionString(Config(("DATABASE_URL", "postgres://u:p@from-url/app\n"))));
+        Assert.Equal("Host=explicit", DatabaseUrl.ConnectionString(Config(("ConnectionStrings:Karamel", " Host=explicit\r\n"))));
+    }
+
+    [Fact]
     public void An_explicit_connection_string_wins_over_DATABASE_URL()
     {
         Assert.Equal("Host=explicit", DatabaseUrl.ConnectionString(Config(

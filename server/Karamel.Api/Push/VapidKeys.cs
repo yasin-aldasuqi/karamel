@@ -23,6 +23,11 @@ public static class VapidKeys
     {
         if (string.IsNullOrWhiteSpace(publicKey) || string.IsNullOrWhiteSpace(privateKey))
             return "Push:VapidPublicKey and Push:VapidPrivateKey are required (see server/README.md).";
+        // Base64 decoding would ignore whitespace, but the key is also sent as text (the VAPID
+        // header and /api/push/public-key), where it must be exact. Edges are trimmed when the
+        // settings load, so this catches whitespace inside, such as a line-wrapped paste.
+        if (publicKey.Any(char.IsWhiteSpace) || privateKey.Any(char.IsWhiteSpace))
+            return "The VAPID keys must not contain spaces or line breaks.";
         byte[] point, secret;
         try
         {

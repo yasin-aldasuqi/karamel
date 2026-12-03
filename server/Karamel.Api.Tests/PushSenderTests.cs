@@ -384,6 +384,23 @@ public class PushConfigurationTests(PostgresDatabase database) : IClassFixture<P
     }
 
     [Fact]
+    public async Task The_server_refuses_a_key_with_a_line_break_inside_and_says_why()
+    {
+        // The matching pair, so the line break is the only problem (edges are trimmed instead).
+        var pair = VapidKeys.Generate();
+        var result = await ServerProcess.RunAsync(new Dictionary<string, string>
+        {
+            ["ConnectionStrings__Karamel"] = database.ConnectionString,
+            ["Push__SenderEnabled"] = "false",
+            ["Push__VapidPublicKey"] = pair.PublicKey[..40] + "\n" + pair.PublicKey[40..],
+            ["Push__VapidPrivateKey"] = pair.PrivateKey,
+        }, TimeSpan.FromSeconds(30));
+
+        Assert.False(result.TimedOut, "The server started instead of refusing:\n" + result.Output);
+        Assert.Contains("must not contain spaces or line breaks inside", result.Output);
+    }
+
+    [Fact]
     public void The_push_client_never_follows_redirects()
     {
         using var api = new KaramelApiFactory(database.ConnectionString, fakePushService: false);
@@ -393,5 +410,64 @@ public class PushConfigurationTests(PostgresDatabase database) : IClassFixture<P
 
         var sockets = Assert.IsType<SocketsHttpHandler>(handler);
         Assert.False(sockets.AllowAutoRedirect);
+    }
+}
+
+/// <summary>Keys pasted into a dashboard with a trailing newline and spaces, as happened on Render.</summary>
+public class PastedKeyTests : IClassFixture<PostgresDatabase>, IAsyncLifetime
+{
+    private static readonly (string PublicKey, string PrivateKey) Keys = VapidKeys.Generate();
+    private readonly PostgresDatabase _database;
+    private readonly KaramelApiFactory _api;
+
+    public PastedKeyTests(PostgresDatabase database)
+    {
+        _database = database;
+        _api = new KaramelApiFactory(database.ConnectionString, new Dictionary<string, string?>
+        {
+            ["Push:VapidPublicKey"] = Keys.PublicKey + "\n",
+            ["Push:VapidPrivateKey"] = "  " + Keys.PrivateKey + "\r\n",
+            ["Push:VapidSubject"] = "https://karamel-mauve.vercel.app\n",
+        });
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync() => await _api.DisposeAsync();
+
+    [Fact]
+    public async Task The_public_key_is_served_exactly_without_the_whitespace()
+    {
+        var client = _api.CreateClient();
+        var body = await client.GetFromJsonAsync<Dictionary<string, string>>("/api/push/public-key");
+        Assert.Equal(Keys.PublicKey, body!["publicKey"]); // 87 characters, no newline.
+    }
+
+    [Fact]
+    public async Task Pushes_are_signed_with_the_trimmed_keys()
+    {
+        var client = _api.CreateClient();
+        var browser = new TestBrowser();
+        var endpoint = $"https://web.push.apple.com/{Guid.NewGuid():N}";
+        var registered = await client.PostAsJsonAsync("/api/devices", new
+        {
+            subscription = new { endpoint, keys = new { p256dh = browser.P256dh, auth = browser.Auth } },
+        });
+        var device = (await registered.Content.ReadFromJsonAsync<RegisterDeviceResponse>())!;
+        var request = new HttpRequestMessage(HttpMethod.Put, $"/api/devices/{device.DeviceId}/schedules")
+        {
+            Content = JsonContent.Create(new { schedules = new[] { new { reminderKey = "posture", firesInSeconds = 0, intervalSeconds = (int?)null } } }),
+        };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", device.Secret);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.SendAsync(request)).StatusCode);
+
+        await using (var scope = _api.Services.CreateAsyncScope())
+            Assert.Equal(1, await scope.ServiceProvider.GetRequiredService<PushDispatcher>().SendDueAsync(default));
+
+        var push = Assert.Single(_api.Push.Requests, r => r.Endpoint == endpoint);
+        var (publicKey, claims) = TestBrowser.VerifyVapid(push.Headers["Authorization"]);
+        Assert.Equal(Keys.PublicKey, publicKey);
+        Assert.Equal("https://karamel-mauve.vercel.app", claims.GetProperty("sub").GetString());
+        Assert.Equal("""{"reminderKey":"posture"}""", browser.Decrypt(push.Body));
     }
 }
